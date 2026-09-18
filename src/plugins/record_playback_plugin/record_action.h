@@ -205,6 +205,8 @@ class RecordAction {
   // Indicates whether currently in the process of writing cached messages,
   // used to avoid triggering splitting and causing recursion during cache flush.
   bool writing_cached_messages_ = false;
+
+  friend class RecordActionTestAccessor;
 };
 
 }  // namespace aimrt::plugins::record_playback_plugin

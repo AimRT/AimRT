@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <shared_mutex>
 #include <vector>
 
 #include "core/channel/channel_registry.h"
@@ -18,6 +19,7 @@ class SubscribeTool {
   SubscribeTool& operator=(const SubscribeTool&) = delete;
 
   void AddSubscribeWrapper(const runtime::core::channel::SubscribeWrapper* sub_wrapper_ptr) {
+    std::unique_lock lock(mutex_);
     require_cache_serialization_types_.insert(
         sub_wrapper_ptr->require_cache_serialization_types.begin(),
         sub_wrapper_ptr->require_cache_serialization_types.end());
@@ -28,6 +30,7 @@ class SubscribeTool {
       const std::shared_ptr<aimrt::channel::Context>& ctx_ptr,
       const runtime::core::channel::SubscribeWrapper& msg_sub_wrapper,
       const std::shared_ptr<void>& msg_ptr) const {
+    std::shared_lock lock(mutex_);
     AIMRT_ASSERT(&msg_sub_wrapper == sub_wrapper_vec_[0], "Unexpected errors.");
 
     runtime::core::channel::MsgWrapper sub_msg_wrapper{
@@ -74,6 +77,7 @@ class SubscribeTool {
       const std::shared_ptr<aimrt::channel::Context>& ctx_ptr,
       const std::string& serialization_type,
       const aimrt::util::BufferArrayView& buffer_array_view) const {
+    std::shared_lock lock(mutex_);
     bool need_cache_flag =
         (require_cache_serialization_types_.find(serialization_type) != require_cache_serialization_types_.end());
 
@@ -104,6 +108,7 @@ class SubscribeTool {
       const std::shared_ptr<aimrt::channel::Context>& ctx_ptr,
       const std::string& serialization_type,
       const void* data, size_t len) const {
+    std::shared_lock lock(mutex_);
     bool need_cache_flag =
         (require_cache_serialization_types_.find(serialization_type) != require_cache_serialization_types_.end());
 
@@ -166,6 +171,7 @@ class SubscribeTool {
   }
 
  private:
+  mutable std::shared_mutex mutex_;
   std::vector<const runtime::core::channel::SubscribeWrapper*> sub_wrapper_vec_;
   std::unordered_set<std::string> require_cache_serialization_types_;
 };

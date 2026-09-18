@@ -19,6 +19,7 @@ struct SubscribeWrapper {
   TopicInfo info;
   std::unordered_set<std::string> require_cache_serialization_types;
   SubscriberCallback callback;
+  bool allow_dynamic_subscribe = false;
 };
 
 struct PublishTypeWrapper {

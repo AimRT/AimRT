@@ -266,8 +266,11 @@ bool Ros2ChannelBackend::RegisterPublishType(
 bool Ros2ChannelBackend::Subscribe(
     const runtime::core::channel::SubscribeWrapper& subscribe_wrapper) noexcept {
   try {
-    AIMRT_CHECK_ERROR_THROW(state_.load() == State::kInit,
-                            "Method can only be called when state is 'Init'.");
+    auto cur_state = state_.load();
+    AIMRT_CHECK_ERROR_THROW(
+        cur_state == State::kInit ||
+            (cur_state == State::kStart && subscribe_wrapper.allow_dynamic_subscribe),
+        "Method can only be called when state is 'Init', or 'Start' with allow_dynamic_subscribe.");
 
     const auto& info = subscribe_wrapper.info;
 
