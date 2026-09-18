@@ -323,8 +323,10 @@ void ChannelBackendManager::Publish(PublishProxyInfoWrapper&& wrapper) {
 }
 
 bool ChannelBackendManager::Subscribe(SubscribeWrapper&& wrapper) {
-  if (state_.load() != State::kInit) [[unlikely]] {
-    AIMRT_ERROR("Msg can only be subscribed when state is 'Init'.");
+  bool allow_dynamic_subscribe = wrapper.allow_dynamic_subscribe;
+  auto state = state_.load();
+  if (state != State::kInit && !(state == State::kStart && allow_dynamic_subscribe)) [[unlikely]] {
+    AIMRT_ERROR("Msg can only be subscribed when state is 'Init', or 'Start' with allow_dynamic_subscribe.");
     return false;
   }
 

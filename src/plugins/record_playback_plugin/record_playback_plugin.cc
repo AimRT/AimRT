@@ -308,6 +308,8 @@ void RecordPlaybackPlugin::RegisterRpcService() {
 
   service_ptr_->SetRecordActionMap(&record_action_map_);
   service_ptr_->SetPlaybackActionMap(&playback_action_map_);
+  service_ptr_->SetDynamicRecordActionMap(&dynamic_record_action_map_);
+  service_ptr_->SetPlugin(this);
 
   auto rpc_handle_ref = aimrt::rpc::RpcHandleRef(
       core_ptr_->GetRpcManager().GetRpcHandleProxy().NativeHandle());
@@ -317,102 +319,177 @@ void RecordPlaybackPlugin::RegisterRpcService() {
 }
 
 void RecordPlaybackPlugin::RegisterRecordChannel() {
+  for (auto& record_action_itr : record_action_map_) {
+    // Static actions: pass a shared_ptr with no-op deleter so raw unique_ptr keeps ownership.
+    // The lambda inside SubscribeRecordAction will hold a shared_ptr but NOT delete the object.
+    auto* raw = record_action_itr.second.get();
+    auto sptr = std::shared_ptr<RecordAction>(raw, [](RecordAction*) {});
+    SubscribeRecordAction(record_action_itr.first, std::move(sptr));
+  }
+}
+
+void RecordPlaybackPlugin::SubscribeRecordAction(const std::string_view& action_name,
+                                                 std::shared_ptr<RecordAction> action_sptr) {
   using namespace aimrt::runtime::core::channel;
   using RecordFunc = std::function<void(uint64_t, MsgWrapper&)>;
 
-  struct Wrapper {
-    std::unordered_set<std::string> require_cache_serialization_types;
-    std::vector<RecordFunc> record_func_vec;
-  };
+  const auto& topic_meta_map = action_sptr->GetTopicMetaMap();
 
-  std::unordered_map<aimrt::runtime::core::util::TopicMetaKey, Wrapper,
-                     aimrt::runtime::core::util::TopicMetaKey::Hash>
-      recore_func_map;
+  // ChannelRegistry has no Unsubscribe, so a removed-then-re-added dynamic action (same
+  // action_name) must not reuse the module_name of its previous generation, or Subscribe()
+  // for a topic shared with the prior generation will fail as "already subscribed". The
+  // stale previous-generation registration is harmless: its RecordAction has been Shutdown(),
+  // so its callback becomes a no-op once ChannelManager drops the callback.
+  const uint64_t generation = subscribe_generation_.fetch_add(1, std::memory_order_relaxed);
+  const std::string module_name =
+      "core." + std::string(action_name) + "#" + std::to_string(generation);
 
-  for (auto& record_action_itr : record_action_map_) {
-    auto& record_action = *(record_action_itr.second);
+  for (const auto& topic_meta_itr : topic_meta_map) {
+    const auto& topic_meta = topic_meta_itr.second;
 
-    const auto& topic_meta_map = record_action.GetTopicMetaMap();
-
-    // RecordFunc
-    for (const auto& topic_meta_itr : topic_meta_map) {
-      const auto& topic_meta = topic_meta_itr.second;
-
-      RecordFunc record_func =
-          [&record_action, topic_id{topic_meta.id}, serialization_type{topic_meta.serialization_type}](
-              uint64_t cur_timestamp, MsgWrapper& msg_wrapper) {
-            auto buffer_view_ptr = aimrt::runtime::core::channel::TrySerializeMsgWithCache(msg_wrapper, serialization_type);
-            if (!buffer_view_ptr) [[unlikely]] {
-              AIMRT_WARN("Can not serialize msg type '{}' with serialization type '{}'.",
-                         msg_wrapper.info.msg_type, serialization_type);
-              return;
-            }
-            auto pub_ts = std::string(msg_wrapper.ctx_ref.GetMetaValue(AIMRT_CHANNEL_CONTEXT_KEY_PUB_TIMESTAMP));
-            auto pub_seq = std::string(msg_wrapper.ctx_ref.GetMetaValue(AIMRT_CHANNEL_CONTEXT_KEY_PUB_SEQ));
-
-            record_action.AddRecord(
-                RecordAction::OneRecord{
-                    .topic_index = topic_id,
-                    .log_timestamp = cur_timestamp,
-                    .pub_timestamp = pub_ts.empty() ? 0 : std::stoull(pub_ts),
-                    .pub_sequence = pub_seq.empty() ? 0 : static_cast<uint32_t>(std::stoul(pub_seq)),
-                    .buffer_view_ptr = buffer_view_ptr});
-          };
-
-      auto& item = recore_func_map[topic_meta_itr.first];
-      item.require_cache_serialization_types.emplace(topic_meta.serialization_type);
-      item.record_func_vec.emplace_back(std::move(record_func));
+    auto finditr = type_support_map_.find(topic_meta.msg_type);
+    if (finditr == type_support_map_.end()) {
+      AIMRT_WARN("SubscribeRecordAction: action={}, msg_type={} not found in type support map, skip topic {}",
+                 action_name, topic_meta.msg_type, topic_meta.topic_name);
+      continue;
     }
-  }
-
-  // Subscribe
-  for (auto& recore_func_itr : recore_func_map) {
-    const auto& key = recore_func_itr.first;
-    auto& wrapper = recore_func_itr.second;
-
-    auto finditr = type_support_map_.find(key.msg_type);
 
     const auto& type_support_wrapper = finditr->second;
     auto type_support_ref = type_support_wrapper.type_support_ref;
 
+    RecordFunc record_func =
+        [action_sptr, topic_id{topic_meta.id}, serialization_type{topic_meta.serialization_type}](
+            uint64_t cur_timestamp, MsgWrapper& msg_wrapper) {
+          auto buffer_view_ptr = aimrt::runtime::core::channel::TrySerializeMsgWithCache(
+              msg_wrapper, serialization_type);
+          if (!buffer_view_ptr) [[unlikely]] {
+            AIMRT_WARN("Can not serialize msg type '{}' with serialization type '{}'.",
+                       msg_wrapper.info.msg_type, serialization_type);
+            return;
+          }
+          auto pub_ts = std::string(msg_wrapper.ctx_ref.GetMetaValue(AIMRT_CHANNEL_CONTEXT_KEY_PUB_TIMESTAMP));
+          auto pub_seq = std::string(msg_wrapper.ctx_ref.GetMetaValue(AIMRT_CHANNEL_CONTEXT_KEY_PUB_SEQ));
+
+          action_sptr->AddRecord(
+              RecordAction::OneRecord{
+                  .topic_index = topic_id,
+                  .log_timestamp = cur_timestamp,
+                  .pub_timestamp = pub_ts.empty() ? 0 : std::stoull(pub_ts),
+                  .pub_sequence = pub_seq.empty() ? 0 : static_cast<uint32_t>(std::stoul(pub_seq)),
+                  .buffer_view_ptr = buffer_view_ptr});
+        };
+
     SubscribeWrapper sub_wrapper;
     sub_wrapper.info = TopicInfo{
-        .msg_type = key.msg_type,
-        .topic_name = key.topic_name,
+        .msg_type = topic_meta.msg_type,
+        .topic_name = topic_meta.topic_name,
         .pkg_path = type_support_wrapper.options.path,
-        .module_name = "core",
+        .module_name = module_name,
         .msg_type_support_ref = type_support_ref};
 
-    sub_wrapper.require_cache_serialization_types = wrapper.require_cache_serialization_types;
-
-    // Small optimization
-    auto& record_func_vec = wrapper.record_func_vec;
-    if (record_func_vec.size() == 1) {
-      sub_wrapper.callback =
-          [record_func{std::move(record_func_vec[0])}](
-              MsgWrapper& msg_wrapper, std::function<void()>&& release_callback) {
-            auto cur_timestamp = aimrt::common::util::GetCurTimestampNs();
-
-            record_func(cur_timestamp, msg_wrapper);
-
-            release_callback();
-          };
-    } else {
-      sub_wrapper.callback =
-          [record_func_vec{std::move(record_func_vec)}](
-              MsgWrapper& msg_wrapper, std::function<void()>&& release_callback) {
-            auto cur_timestamp = aimrt::common::util::GetCurTimestampNs();
-
-            for (const auto& record_func : record_func_vec)
-              record_func(cur_timestamp, msg_wrapper);
-
-            release_callback();
-          };
-    }
+    sub_wrapper.require_cache_serialization_types.emplace(topic_meta.serialization_type);
+    sub_wrapper.callback =
+        [record_func{std::move(record_func)}](
+            MsgWrapper& msg_wrapper, std::function<void()>&& release_callback) {
+          auto cur_timestamp = aimrt::common::util::GetCurTimestampNs();
+          record_func(cur_timestamp, msg_wrapper);
+          release_callback();
+        };
+    sub_wrapper.allow_dynamic_subscribe = true;
 
     bool ret = core_ptr_->GetChannelManager().Subscribe(std::move(sub_wrapper));
-    AIMRT_CHECK_ERROR_THROW(ret, "Subscribe failed!");
+    AIMRT_CHECK_ERROR_THROW(ret, "Subscribe failed for action={}, topic={}!",
+                            action_name, topic_meta.topic_name);
   }
+}
+
+bool RecordPlaybackPlugin::AddDynamicRecordAction(const std::string& action_name,
+                                                  const RecordAction::Options& options) {
+  try {
+    if (dynamic_record_action_map_.count(action_name) || record_action_map_.count(action_name)) {
+      AIMRT_WARN("AddDynamicRecordAction: action '{}' already exists", action_name);
+      return false;
+    }
+
+    auto action_sptr = std::make_shared<RecordAction>();
+
+    action_sptr->RegisterGetExecutorFunc(
+        [this](std::string_view executor_name) -> aimrt::executor::ExecutorRef {
+          return core_ptr_->GetExecutorManager().GetExecutor(executor_name);
+        });
+    action_sptr->RegisterGetTypeSupportFunc(
+        [this](std::string_view msg_type) -> aimrt::util::TypeSupportRef {
+          auto finditr = type_support_map_.find(msg_type);
+          if (finditr != type_support_map_.end())
+            return finditr->second.type_support_ref;
+          return {};
+        });
+
+    // Build a YAML node from options so we can reuse the existing Initialize path
+    YAML::Node node;
+    node["bag_path"] = options.bag_path;
+    node["mode"] = (options.mode == RecordAction::Options::Mode::kSignal) ? "signal" : "imd";
+    node["record_enabled"] = options.record_enabled;
+    // Use plugin timer_executor when options.executor is empty
+    node["executor"] = options.executor.empty() ? options_.timer_executor : options.executor;
+    node["max_preparation_duration_s"] = options.max_preparation_duration_s;
+
+    YAML::Node storage_policy;
+    storage_policy["max_bag_size_m"] = options.storage_policy.max_bag_size_m;
+    storage_policy["msg_write_interval"] = options.storage_policy.msg_write_interval;
+    storage_policy["compression_mode"] = options.storage_policy.compression_mode;
+    storage_policy["compression_level"] = options.storage_policy.compression_level;
+    node["storage_policy"] = storage_policy;
+
+    YAML::Node topic_meta_list;
+    for (const auto& tm : options.topic_meta_list) {
+      YAML::Node tm_node;
+      tm_node["topic_name"] = tm.topic_name;
+      tm_node["msg_type"] = tm.msg_type;
+      tm_node["record_enabled"] = tm.record_enabled;
+      tm_node["sample_freq"] = tm.sample_freq;
+      tm_node["serialization_type"] = tm.serialization_type;
+      tm_node["cache_last_msg"] = tm.cache_last_msg;
+      topic_meta_list.push_back(tm_node);
+    }
+    node["topic_meta_list"] = topic_meta_list;
+
+    YAML::Node extra_file_path;
+    for (const auto& p : options.extra_file_path)
+      extra_file_path.push_back(p);
+    node["extra_file_path"] = extra_file_path;
+
+    action_sptr->Initialize(node);
+    action_sptr->InitExecutor(timer_executor_ref_);
+    action_sptr->Start();
+
+    SubscribeRecordAction(action_name, action_sptr);
+    dynamic_record_action_map_.emplace(action_name, std::move(action_sptr));
+
+    AIMRT_INFO("AddDynamicRecordAction: added action '{}'", action_name);
+    return true;
+  } catch (const std::exception& e) {
+    AIMRT_ERROR("AddDynamicRecordAction: action='{}' failed: {}", action_name, e.what());
+    return false;
+  }
+}
+
+bool RecordPlaybackPlugin::RemoveDynamicRecordAction(const std::string& action_name) {
+  auto it = dynamic_record_action_map_.find(action_name);
+  if (it == dynamic_record_action_map_.end()) {
+    AIMRT_WARN("RemoveDynamicRecordAction: action '{}' not found in dynamic map", action_name);
+    return false;
+  }
+
+  // Shutdown first so AddRecord becomes a no-op in any in-flight subscriber callbacks
+  it->second->Shutdown();
+
+  // Remove from map; subscriber callbacks still hold a shared_ptr keeping the
+  // object alive in Shutdown state until ChannelManager drops the callback.
+  dynamic_record_action_map_.erase(it);
+
+  AIMRT_INFO("RemoveDynamicRecordAction: removed action '{}'", action_name);
+  return true;
 }
 
 void RecordPlaybackPlugin::RegisterPlaybackChannel() {

@@ -156,8 +156,11 @@ bool MqttChannelBackend::RegisterPublishType(
 bool MqttChannelBackend::Subscribe(
     const runtime::core::channel::SubscribeWrapper& subscribe_wrapper) noexcept {
   try {
-    AIMRT_CHECK_ERROR_THROW(state_.load() == State::kInit,
-                            "Method can only be called when state is 'Init'.");
+    auto cur_state = state_.load();
+    AIMRT_CHECK_ERROR_THROW(
+        cur_state == State::kInit ||
+            (cur_state == State::kStart && subscribe_wrapper.allow_dynamic_subscribe),
+        "Method can only be called when state is 'Init', or 'Start' with allow_dynamic_subscribe.");
 
     namespace util = aimrt::common::util;
 
@@ -230,6 +233,15 @@ bool MqttChannelBackend::Subscribe(
     sub_info_vec_.emplace_back(MqttSubInfo{pattern, qos});
 
     AIMRT_INFO("Register mqtt handle for channel, uri '{}'", pattern);
+
+    // Normal startup subscribes are batched in SubscribeMqttTopic() on (re)connect;
+    // a dynamic subscribe added after Start() has already connected won't see another
+    // connect event, so issue the live MQTTAsync_subscribe call for it here.
+    if (cur_state == State::kStart) {
+      int rc = MQTTAsync_subscribe(client_, pattern.data(), qos, NULL);
+      AIMRT_CHECK_WARN(rc == MQTTASYNC_SUCCESS,
+                       "Failed to subscribe mqtt, topic: {} return code: {}", pattern, rc);
+    }
 
     return true;
   } catch (const std::exception& e) {

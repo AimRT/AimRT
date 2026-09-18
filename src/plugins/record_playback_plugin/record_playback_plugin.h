@@ -3,7 +3,9 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
+#include <unordered_map>
 
 #include "aimrt_core_plugin_interface/aimrt_core_plugin_base.h"
 #include "aimrt_module_cpp_interface/executor/executor.h"
@@ -49,6 +51,9 @@ class RecordPlaybackPlugin : public AimRTCorePluginBase {
   bool Initialize(runtime::core::AimRTCore* core_ptr) noexcept override;
   void Shutdown() noexcept override;
 
+  bool AddDynamicRecordAction(const std::string& action_name, const RecordAction::Options& options);
+  bool RemoveDynamicRecordAction(const std::string& action_name);
+
  private:
   void InitTypeSupport(Options::TypeSupportPkg& options);
 
@@ -56,6 +61,8 @@ class RecordPlaybackPlugin : public AimRTCorePluginBase {
 
   void RegisterRecordChannel();
   void RegisterPlaybackChannel();
+
+  void SubscribeRecordAction(const std::string_view& action_name, std::shared_ptr<RecordAction> action_sptr);
 
  private:
   runtime::core::AimRTCore* core_ptr_ = nullptr;
@@ -78,7 +85,11 @@ class RecordPlaybackPlugin : public AimRTCorePluginBase {
   std::unordered_map<std::string_view, TypeSupportWrapper> type_support_map_;
 
   std::unordered_map<std::string_view, std::unique_ptr<RecordAction>> record_action_map_;
+  std::unordered_map<std::string, std::shared_ptr<RecordAction>> dynamic_record_action_map_;
+  std::atomic<uint64_t> subscribe_generation_ = 0;
   std::unordered_map<std::string_view, std::unique_ptr<PlaybackAction>> playback_action_map_;
+
+  friend class RecordPlaybackPluginTestAccessor;
 };
 
 }  // namespace aimrt::plugins::record_playback_plugin

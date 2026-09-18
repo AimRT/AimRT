@@ -67,8 +67,10 @@ message StartRecordRsp {
 message TopicMeta {
   string topic_name = 1;
   string msg_type = 2;
-  bool record_enabled = 3;          // 0: disable, 1: enable
-  optional double sample_freq = 4;  // expected sample frequency (Hz), mainly used in status query
+  bool record_enabled = 3;                 // 0: disable, 1: enable
+  optional double sample_freq = 4;         // expected sample frequency (Hz), mainly used in status query
+  optional string serialization_type = 5;  // e.g. "pb", "ros2"; empty = use default
+  optional bool cache_last_msg = 6;        // write cached latest msg when record starts
 }
 
 /**
@@ -111,6 +113,33 @@ message GetRecordActionStatusRsp {
   repeated RecordActionStatus record_action_status_list = 2;
 }
 
+/**
+ * @brief AddRecordActionReq dynamically registers a new record action at runtime.
+ *        bag_path and executor must be supplied by the caller (e.g. RecordModule
+ *        fills them from its local config).
+ */
+message AddRecordActionReq {
+  string action_name = 1;
+  string mode = 2;  // "imd" or "signal"
+  bool record_enabled = 3;
+  string bag_path = 4;  // storage directory for this action's bags
+  string executor = 5;  // executor name; use plugin timer_executor if empty
+  repeated TopicMeta topics = 6;
+  repeated string extra_file_path = 7;
+  optional uint32 max_preparation_duration_s = 8;
+  optional uint32 max_single_bag_size_mb = 9;
+  optional uint32 msg_write_interval_ms = 10;
+  optional string compression_mode = 11;
+  optional string compression_level = 12;
+}
+
+/**
+ * @brief RemoveRecordActionReq stops and deregisters a dynamically added record action.
+ */
+message RemoveRecordActionReq {
+  string action_name = 1;
+}
+
 service RecordPlaybackService {
   rpc StartRecord(StartRecordReq) returns (StartRecordRsp);
   rpc StopRecord(StopRecordReq) returns (CommonRsp);
@@ -119,4 +148,6 @@ service RecordPlaybackService {
   rpc UpdateMetadata(UpdateMetadataReq) returns (CommonRsp);
   rpc UpdateRecordAction(UpdateRecordActionReq) returns (UpdateRecordActionRsp);
   rpc GetRecordActionStatus(GetRecordActionStatusReq) returns (GetRecordActionStatusRsp);
+  rpc AddRecordAction(AddRecordActionReq) returns (CommonRsp);
+  rpc RemoveRecordAction(RemoveRecordActionReq) returns (CommonRsp);
 }
