@@ -46,7 +46,7 @@ inline void ExportCore(pybind11::object m) {
       .def("Initialize", &AimRTCore::Initialize)
       .def("Start", &PyCoreStart)
       .def("Shutdown", &AimRTCore::Shutdown)
-      .def("RegisterModule", &PyCoreRegisterModule)
+      .def("RegisterModule", &PyCoreRegisterModule, pybind11::keep_alive<1, 2>())
       .def("CreateModule", &PyCoreCreateModule)
       .def("GenInitializationReport", &AimRTCore::GenInitializationReport);
 }
