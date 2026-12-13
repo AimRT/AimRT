@@ -14,6 +14,8 @@ set(CUR_TARGET_ALIAS_NAME ${CUR_SUPERIOR_NAMESPACE}::${CUR_DIR})
 
 # Set file collection
 file(GLOB_RECURSE py_files CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.py)
+file(GLOB_RECURSE py_test_files CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*_test.py)
+list(REMOVE_ITEM py_files ${py_test_files})
 file(GLOB_RECURSE pyi_files CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.pyi)
 list(APPEND pyi_files ${CMAKE_CURRENT_SOURCE_DIR}/py.typed)
 
@@ -48,4 +50,9 @@ if(AIMRT_BUILD_WITH_ROS2)
             aimrt::interface::aimrt_module_ros2_interface)
 
   set_target_properties(${CUR_TARGET_NAME}_ros2 PROPERTIES OUTPUT_NAME "aimrt_python_runtime_ros2")
+endif()
+
+if(AIMRT_BUILD_TESTS)
+  add_test(NAME aimrt_python_runtime_register_module_keep_alive_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/register_module_keep_alive_test.py
+                                                                             $<TARGET_FILE_DIR:${CUR_TARGET_NAME}>)
 endif()
