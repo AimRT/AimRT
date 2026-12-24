@@ -122,7 +122,6 @@ class ProjectGenerator(GeneratorBase):
             workspace_generator.generate()
             deploy_generator.generate()
 
-            # run the format shell
-            os.chdir(output_dir)
-            if os.path.exists('format.sh'):
-                subprocess.run('sh format.sh', shell=True, check=True)
+            # Run the formatter in the generated project without changing the caller's cwd.
+            if os.path.isfile(os.path.join(output_dir, 'format.sh')):
+                subprocess.run(['sh', 'format.sh'], cwd=output_dir, check=True)
