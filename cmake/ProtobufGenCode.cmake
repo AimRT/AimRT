@@ -35,9 +35,12 @@ function(add_protobuf_gencode_target_for_proto_path)
   set(GEN_SRCS)
   set(GEN_HDRS)
 
-  file(GLOB_RECURSE PROTO_FILES ${ARG_PROTO_PATH}/*.proto)
+  cmake_path(ABSOLUTE_PATH ARG_PROTO_PATH NORMALIZE)
+  file(GLOB_RECURSE PROTO_FILES "${ARG_PROTO_PATH}/*.proto")
   foreach(PROTO_FILE ${PROTO_FILES})
-    string(REGEX REPLACE ".+/(.+)\\..*" "\\1" PROTO_FILE_NAME ${PROTO_FILE})
+    # protoc preserves the path relative to --proto_path under --cpp_out.
+    file(RELATIVE_PATH PROTO_RELATIVE_PATH "${ARG_PROTO_PATH}" "${PROTO_FILE}")
+    cmake_path(REMOVE_EXTENSION PROTO_RELATIVE_PATH LAST_ONLY OUTPUT_VARIABLE PROTO_FILE_NAME)
     set(GEN_SRC "${ARG_GENCODE_PATH}/${PROTO_FILE_NAME}.pb.cc")
     set(GEN_HDR "${ARG_GENCODE_PATH}/${PROTO_FILE_NAME}.pb.h")
 
